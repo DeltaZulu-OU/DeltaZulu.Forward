@@ -19,10 +19,10 @@ jobs:
           dotnet restore -p:RestoreLockedMode=false
           mkdir -p artifacts
           dotnet package list --outdated --include-transitive --format json --no-restore > artifacts/before.json
-          dotnet package update
           dotnet restore --force-evaluate -p:RestoreLockedMode=false
           dotnet package list --vulnerable --include-transitive --format json --no-restore > artifacts/audit.json
           dotnet restore --locked-mode
+          dotnet --info > artifacts/sdk.txt
       - name: Build
         run: dotnet build -c Release --no-restore
       - name: Test
@@ -32,7 +32,7 @@ jobs:
         run: |
           mkdir -p artifacts
           cp Directory.Packages.props artifacts/
-          find src tests -name packages.lock.json -exec cp --parents {} artifacts/ \;
+          find src tests examples -name packages.lock.json -exec cp --parents {} artifacts/ \;
           git diff > artifacts/changes.patch
       - uses: actions/upload-artifact@v7
         if: always()
