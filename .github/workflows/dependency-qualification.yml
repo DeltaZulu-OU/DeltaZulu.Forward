@@ -1,0 +1,41 @@
+name: Dependency qualification
+on:
+  push:
+    branches: [build/update-nuget-dependencies]
+permissions:
+  contents: read
+jobs:
+  qualify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '10.0.404'
+      - name: Resolve and update dependencies
+        run: |
+          dotnet restore -p:RestoreLockedMode=false
+          mkdir -p artifacts
+          dotnet package list --outdated --include-transitive --format json --no-restore > artifacts/before.json
+          dotnet package update
+          dotnet restore --force-evaluate -p:RestoreLockedMode=false
+          dotnet package list --vulnerable --include-transitive --format json --no-restore > artifacts/audit.json
+          dotnet restore --locked-mode
+      - name: Build
+        run: dotnet build -c Release --no-restore
+      - name: Test
+        run: dotnet test -c Release --no-build --logger trx
+      - name: Capture proposed dependency changes
+        if: always()
+        run: |
+          mkdir -p artifacts
+          cp Directory.Packages.props artifacts/
+          find src tests -name packages.lock.json -exec cp --parents {} artifacts/ \;
+          git diff > artifacts/changes.patch
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: dependency-candidate
+          path: artifacts/
