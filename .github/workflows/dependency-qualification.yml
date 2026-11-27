@@ -14,6 +14,8 @@ jobs:
       - uses: actions/setup-dotnet@v6
         with:
           dotnet-version: '10.0.404'
+      - name: Verify SDK
+        run: test "$(dotnet --version)" = 10.0.404
       - name: Resolve and update dependencies
         run: |
           dotnet restore -p:RestoreLockedMode=false
