@@ -3,30 +3,38 @@ on:
   push:
     branches: [build/update-nuget-dependencies]
 permissions:
-  contents: write
+  contents: read
 jobs:
-  capture-locks:
-    runs-on: ubuntu-latest
+  qualify:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: actions/setup-dotnet@v6
         with:
           dotnet-version: '10.0.404'
-      - name: Restore and qualify
+      - name: Verify SDK and restore
+        shell: bash
         run: |
           test "$(dotnet --version)" = 10.0.404
-          dotnet restore --force-evaluate -p:RestoreLockedMode=false
           dotnet restore --locked-mode
-          dotnet build -c Release --no-restore
-          dotnet test -c Release --no-build
-      - name: Commit generated locks to qualification branch only
-        run: |
-          test "$GITHUB_REF" = refs/heads/build/update-nuget-dependencies
-          git config user.name 'github-actions[bot]'
-          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          find src tests examples -name packages.lock.json -exec git add -- {} +
-          test "$(git ls-files '*packages.lock.json' | wc -l)" -eq 4
-          if ! git diff --cached --quiet; then
-            git commit -m "Track qualified NuGet dependency locks"
-            git push origin HEAD:refs/heads/build/update-nuget-dependencies
-          fi
+          git diff --exit-code -- '**/packages.lock.json'
+      - name: Audit
+        run: dotnet package list --vulnerable --include-transitive --no-restore
+      - name: Build
+        run: dotnet build -c Release --no-restore
+      - name: Test
+        run: dotnet test -c Release --no-build --logger trx
+      - name: Pack
+        run: dotnet pack src/DeltaZulu.Forward/DeltaZulu.Forward.csproj -c Release --no-build --no-restore -p:PackageVersion=0.3.2-qualification -o artifacts
+      - uses: actions/upload-artifact@v7
+        with:
+          name: qualification-${{ matrix.os }}
+          path: |
+            artifacts/*.nupkg
+            **/TestResults/*.trx
