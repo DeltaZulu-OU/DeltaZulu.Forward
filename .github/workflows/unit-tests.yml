@@ -8,17 +8,21 @@ on:
       - 'Directory.Build.props'
       - 'Directory.Packages.props'
       - 'NuGet.config'
+      - 'global.json'
+      - 'examples/**'
       - '*.slnx'              # Triggers on any solution file changes without hardcoding the name
       - 'src/**'
       - 'tests/**'
   push:
-    branches: [ main, master ]
+    branches: [ main, master, build/update-nuget-dependencies ]
     paths:
       - '.github/*.yml'
       - '.github/workflows/*.yml'
       - 'Directory.Build.props'
       - 'Directory.Packages.props'
       - 'NuGet.config'
+      - 'global.json'
+      - 'examples/**'
       - '*.slnx'
       - 'src/**'
       - 'tests/**'
@@ -50,14 +54,22 @@ jobs:
         with:
           # Use 'recursive' to fetch nested submodules, or 'true' for just the top-level ones
           submodules: recursive
+          persist-credentials: false
 
       - name: Setup .NET
         uses: actions/setup-dotnet@v6
         with:
-          dotnet-version: '10.0.x'
+          global-json-file: global.json
+
+      - name: Verify SDK
+        shell: bash
+        run: test "$(dotnet --version)" = 10.0.404
 
       - name: Restore packages
         run: dotnet restore --locked-mode
+
+      - name: Verify lock files
+        run: git diff --exit-code -- '**/packages.lock.json'
 
       - name: Build
         run: dotnet build --configuration Release --no-restore
