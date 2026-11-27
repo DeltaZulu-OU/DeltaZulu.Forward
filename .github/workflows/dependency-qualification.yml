@@ -3,41 +3,30 @@ on:
   push:
     branches: [build/update-nuget-dependencies]
 permissions:
-  contents: read
+  contents: write
 jobs:
-  qualify:
+  capture-locks:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
       - uses: actions/setup-dotnet@v6
         with:
           dotnet-version: '10.0.404'
-      - name: Verify SDK
-        run: test "$(dotnet --version)" = 10.0.404
-      - name: Resolve and update dependencies
+      - name: Restore and qualify
         run: |
-          dotnet restore -p:RestoreLockedMode=false
-          mkdir -p artifacts
-          dotnet package list --outdated --include-transitive --format json --no-restore > artifacts/before.json
+          test "$(dotnet --version)" = 10.0.404
           dotnet restore --force-evaluate -p:RestoreLockedMode=false
-          dotnet package list --vulnerable --include-transitive --format json --no-restore > artifacts/audit.json
           dotnet restore --locked-mode
-          dotnet --info > artifacts/sdk.txt
-      - name: Build
-        run: dotnet build -c Release --no-restore
-      - name: Test
-        run: dotnet test -c Release --no-build --logger trx
-      - name: Capture proposed dependency changes
-        if: always()
+          dotnet build -c Release --no-restore
+          dotnet test -c Release --no-build
+      - name: Commit generated locks to qualification branch only
         run: |
-          mkdir -p artifacts
-          cp Directory.Packages.props artifacts/
-          find src tests examples -name packages.lock.json -exec cp --parents {} artifacts/ \;
-          git diff > artifacts/changes.patch
-      - uses: actions/upload-artifact@v7
-        if: always()
-        with:
-          name: dependency-candidate
-          path: artifacts/
+          test "$GITHUB_REF" = refs/heads/build/update-nuget-dependencies
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          find src tests examples -name packages.lock.json -exec git add -- {} +
+          test "$(git ls-files '*packages.lock.json' | wc -l)" -eq 4
+          if ! git diff --cached --quiet; then
+            git commit -m "Track qualified NuGet dependency locks"
+            git push origin HEAD:refs/heads/build/update-nuget-dependencies
+          fi

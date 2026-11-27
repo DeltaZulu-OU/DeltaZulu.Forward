@@ -377,5 +377,5 @@ FodyWeavers.xsd
 *.db-wal
 *.db.wal
 
-# Lock file
-packages.lock.json
+
+# NuGet lock files are tracked for reproducible restore.
