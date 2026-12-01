@@ -1,0 +1,68 @@
+using System.Buffers;
+using System.Globalization;
+using MessagePack;
+
+namespace DeltaZulu.Forward.Tests;
+
+[TestClass]
+public sealed class ForwardDateTimeWireTests
+{
+    [TestMethod]
+    [DataRow("2026-01-15T08:09:10.1234567-05:00")]
+    [DataRow("2026-07-23T12:34:56.1234567+02:00")]
+    [DataRow("0001-01-01T14:00:00.0000000+14:00")]
+    [DataRow("9999-12-31T09:59:59.9999999-14:00")]
+    public void LegacyTag4Text_ReadsAsUtcAndReencodesInLegacyGrammar(string text)
+    {
+        var expected = DateTimeOffset.ParseExact(text, "o", CultureInfo.InvariantCulture);
+        var bytes = EncodeLegacyTag4(text);
+        var reader = new MessagePackReader(bytes);
+        var value = ForwardObjectFormatter.Instance.Deserialize(ref reader, ForwardMessagePackOptions.Instance);
+        var utc = Assert.IsInstanceOfType<DateTime>(value);
+        Assert.AreEqual(DateTimeKind.Utc, utc.Kind);
+        Assert.AreEqual(expected.UtcTicks, utc.Ticks);
+        Assert.IsTrue(reader.End);
+
+        var buffer = new ArrayBufferWriter<byte>();
+        var writer = new MessagePackWriter(buffer);
+        ForwardObjectFormatter.Instance.Serialize(ref writer, utc, ForwardMessagePackOptions.Instance);
+        writer.Flush();
+        var legacyReader = new MessagePackReader(buffer.WrittenMemory);
+        Assert.AreEqual(2, legacyReader.ReadArrayHeader());
+        Assert.AreEqual((byte)4, legacyReader.ReadByte());
+        var canonical = legacyReader.ReadString();
+        Assert.AreEqual(expected.ToUniversalTime().ToString("o", CultureInfo.InvariantCulture), canonical);
+        var oldCarrier = DateTimeOffset.ParseExact(canonical!, "o", CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind);
+        Assert.AreEqual(TimeSpan.Zero, oldCarrier.Offset);
+        Assert.AreEqual(expected.UtcTicks, oldCarrier.UtcTicks);
+        Assert.IsTrue(legacyReader.End);
+    }
+
+    [TestMethod]
+    [DataRow("2026-01-15T08:09:10.1234567")]
+    [DataRow("2026-01-15T08:09:10.1234567+15:00")]
+    [DataRow("0001-01-01T00:00:00.0000000+01:00")]
+    [DataRow("2026-02-31T08:09:10.1234567+00:00")]
+    [DataRow("not-a-timestamp")]
+    public void InvalidTag4Text_IsRejected(string text)
+    {
+        Assert.ThrowsExactly<FormatException>(() => Decode(EncodeLegacyTag4(text)));
+    }
+
+    private static object? Decode(ReadOnlyMemory<byte> bytes)
+    {
+        var reader = new MessagePackReader(bytes);
+        return ForwardObjectFormatter.Instance.Deserialize(ref reader, ForwardMessagePackOptions.Instance);
+    }
+
+    private static ReadOnlyMemory<byte> EncodeLegacyTag4(string text)
+    {
+        var buffer = new ArrayBufferWriter<byte>();
+        var writer = new MessagePackWriter(buffer);
+        writer.WriteArrayHeader(2);
+        writer.Write((byte)4);
+        writer.Write(text);
+        writer.Flush();
+        return buffer.WrittenMemory;
+    }
+}

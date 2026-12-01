@@ -1,0 +1,196 @@
+name: UTC tag 4 packed compatibility
+on:
+  push:
+    branches: [fix/utc-datetime-carrier]
+permissions:
+  contents: read
+  packages: read
+jobs:
+  pack:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+      - name: Pack isolated candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          dotnet restore --locked-mode
+          dotnet build -c Release --no-restore
+          dotnet pack src/DeltaZulu.Forward/DeltaZulu.Forward.csproj -c Release --no-build --no-restore -p:PackageVersion=0.4.0-qualification -o candidate
+          sha256sum candidate/*.nupkg
+      - uses: actions/upload-artifact@v7
+        with:
+          name: forward-utc-candidate
+          path: candidate/*.nupkg
+  qualify:
+    needs: pack
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          repository: DeltaZulu-OU/DeltaZulu.Agent
+          ref: 9f703d30aafa938206daa3173b6d5571ea2e8807
+          path: agent
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: agent/global.json
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v7
+        with:
+          name: forward-utc-candidate
+          path: candidate
+      - name: Exchange complete batches between published and candidate binaries
+        shell: bash
+        env:
+          NuGetPackageSourceCredentials_deltazulu-github: Username=${{ github.actor }};Password=${{ secrets.GITHUB_TOKEN }};ValidAuthenticationTypes=Basic
+        run: |
+          set -euo pipefail
+          export NUGET_PACKAGES="$GITHUB_WORKSPACE/wire-cache"
+          export QUALIFICATION_ROOT="$GITHUB_WORKSPACE"
+          python - <<'PY'
+          import os,pathlib,xml.etree.ElementTree as E
+          root=pathlib.Path(os.environ['QUALIFICATION_ROOT'])
+          for name,version in [('legacy','0.3.1'),('current','0.4.0-qualification')]:
+              folder=root/name
+              folder.mkdir()
+              (folder/'Probe.csproj').write_text(f'<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework><OutputType>Exe</OutputType><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable></PropertyGroup><ItemGroup><PackageReference Include="DeltaZulu.Forward" Version="{version}"/><PackageReference Include="MessagePack" Version="3.1.12"/></ItemGroup></Project>')
+              config=E.parse(root/'agent/NuGet.config')
+              if name=='current':
+                  E.SubElement(config.find('packageSources'),'add',key='candidate',value=str(root/'candidate'))
+                  E.SubElement(E.SubElement(config.find('packageSourceMapping'),'packageSource',key='candidate'),'package',pattern='DeltaZulu.Forward')
+              config.write(folder/'NuGet.config',encoding='utf-8',xml_declaration=True)
+          PY
+          cat > legacy/Program.cs <<'CS'
+          using DeltaZulu.Forward;
+          using System.Globalization;
+          var mode = args[0];
+          var path = args[1];
+          var legacy = args[2] == "legacy";
+          var values = new[]
+          {
+              "2026-01-15T08:09:10.1234567-05:00",
+              "2026-07-23T12:34:56.1234567+02:00",
+              "0001-01-01T14:00:00.0000000+14:00",
+              "9999-12-31T09:59:59.9999999-14:00",
+              "2026-12-01T00:00:00.0000001+00:00"
+          };
+          var instants = values.Select(x => DateTimeOffset.ParseExact(x, "o", CultureInfo.InvariantCulture)).ToArray();
+          var id = Guid.Parse("da6e1d06-40f3-4f69-9a9c-b831e79c6d22");
+          if (mode == "write")
+          {
+              var records = instants.Select((instant,i) => new ForwardLogRecord
+              {
+                  DeliveryId = "delivery-"+i, AgentId = "test", SourceType = "test", SourceName = "test",
+                  RecordId = i.ToString(CultureInfo.InvariantCulture), CreatedAt = instant,
+                  Fields = new Dictionary<string,object?> { ["time"] = instant,
+                      ["nested"] = new object?[] { new Dictionary<string,object?> { ["time"] = instant }, values[i], TimeSpan.FromTicks(-1), 123.4500m, null },
+                      ["raw"] = values[i] }
+              }).ToArray();
+              File.WriteAllBytes(path, ForwardLogBatchCodec.Encode(new ForwardLogBatch { BatchId = id, CreatedAt = instants[0], Records = records }));
+              Console.WriteLine("WRITE "+args[2]+" "+path);
+              return;
+          }
+          var batch = ForwardLogBatchCodec.Decode(File.ReadAllBytes(path));
+          void Require(bool ok, string detail) { if (!ok) throw new Exception(detail); }
+          var fromLegacy = args[3] == "legacy";
+          void CheckMetadata(DateTimeOffset value, DateTimeOffset expected)
+          {
+              Require(value.UtcTicks == expected.UtcTicks, "metadata ticks");
+              Require(value.Offset == (legacy && fromLegacy ? expected.Offset : TimeSpan.Zero), "metadata offset");
+          }
+          void CheckTime(object? value, DateTimeOffset expected)
+          {
+              if (legacy)
+              {
+                  Require(value is DateTimeOffset dto && dto.UtcTicks == expected.UtcTicks && dto.Offset == (fromLegacy ? expected.Offset : TimeSpan.Zero), "legacy carrier");
+              }
+              else
+              {
+                  Require(value is DateTime dt && dt.Kind == DateTimeKind.Utc && dt.Ticks == expected.UtcTicks, "UTC carrier");
+              }
+          }
+          Require(batch.BatchId == id && batch.Records.Count == instants.Length, "identity/count");
+          CheckMetadata(batch.CreatedAt, instants[0]);
+          for (var i = 0; i < instants.Length; i++)
+          {
+              var record = batch.Records[i];
+              Require(record.DeliveryId == "delivery-"+i && record.RecordId == i.ToString(CultureInfo.InvariantCulture), "record identity");
+              CheckMetadata(record.CreatedAt, instants[i]);
+              CheckTime(record.Fields["time"], instants[i]);
+              Require((string?)record.Fields["raw"] == values[i], "raw string");
+              var nested = (IReadOnlyList<object?>)record.Fields["nested"]!;
+              CheckTime(((IReadOnlyDictionary<string,object?>)nested[0]!)["time"], instants[i]);
+              Require((string?)nested[1] == values[i] && (TimeSpan)nested[2]! == TimeSpan.FromTicks(-1) && (decimal)nested[3]! == 123.4500m && nested[4] is null, "other tags");
+          }
+          Console.WriteLine("READ "+args[2]+" FROM "+args[3]+" PASS: "+batch.Records.Count+" records; exact UTC ticks, nested values, metadata, other tags");
+          if (mode == "relay")
+              File.WriteAllBytes(args[4], ForwardLogBatchCodec.Encode(batch));
+          CS
+          cp legacy/Program.cs current/Program.cs
+          for variant in legacy current; do
+            dotnet restore "$variant/Probe.csproj" --configfile "$variant/NuGet.config"
+            dotnet build "$variant/Probe.csproj" -c Release --no-restore
+            dotnet run --project "$variant/Probe.csproj" -c Release --no-build --no-restore -- write "$GITHUB_WORKSPACE/$variant.bin" "$variant"
+          done
+          dotnet run --project legacy/Probe.csproj -c Release --no-build --no-restore -- read "$GITHUB_WORKSPACE/legacy.bin" legacy legacy
+          dotnet run --project current/Probe.csproj -c Release --no-build --no-restore -- relay "$GITHUB_WORKSPACE/legacy.bin" current legacy "$GITHUB_WORKSPACE/relayed.bin"
+          dotnet run --project legacy/Probe.csproj -c Release --no-build --no-restore -- read "$GITHUB_WORKSPACE/current.bin" legacy current
+          dotnet run --project legacy/Probe.csproj -c Release --no-build --no-restore -- read "$GITHUB_WORKSPACE/relayed.bin" legacy current
+          dotnet run --project current/Probe.csproj -c Release --no-build --no-restore -- read "$GITHUB_WORKSPACE/current.bin" current current
+          python - <<'PY'
+          import os,pathlib,hashlib
+          root=pathlib.Path(os.environ['QUALIFICATION_ROOT'])
+          a=root/'candidate/DeltaZulu.Forward.0.4.0-qualification.nupkg'
+          b=root/'wire-cache/deltazulu.forward/0.4.0-qualification/deltazulu.forward.0.4.0-qualification.nupkg'
+          old=root/'wire-cache/deltazulu.forward/0.3.1/deltazulu.forward.0.3.1.nupkg'
+          assert a.read_bytes()==b.read_bytes()
+          print('VERIFIED_CANDIDATE_SHA256',hashlib.sha256(a.read_bytes()).hexdigest())
+          print('PUBLISHED_LEGACY_SHA256',hashlib.sha256(old.read_bytes()).hexdigest())
+          PY
+      - name: Build and test actual Agent against candidate archive
+        working-directory: agent
+        shell: bash
+        env:
+          NuGetPackageSourceCredentials_deltazulu-github: Username=${{ github.actor }};Password=${{ secrets.GITHUB_TOKEN }};ValidAuthenticationTypes=Basic
+        run: |
+          set -euo pipefail
+          export NUGET_PACKAGES="$GITHUB_WORKSPACE/agent-cache"
+          python - <<'PY'
+          import os,pathlib,xml.etree.ElementTree as E
+          root=pathlib.Path(os.environ['GITHUB_WORKSPACE'])
+          p=pathlib.Path('Directory.Packages.props')
+          s=p.read_text()
+          old='Include="DeltaZulu.Forward" Version="0.3.1"'
+          assert old in s
+          p.write_text(s.replace(old,'Include="DeltaZulu.Forward" Version="[0.4.0-qualification]"'))
+          config=E.parse('NuGet.config')
+          E.SubElement(config.find('packageSources'),'add',key='candidate',value=str(root/'candidate'))
+          E.SubElement(E.SubElement(config.find('packageSourceMapping'),'packageSource',key='candidate'),'package',pattern='DeltaZulu.Forward')
+          config.write('NuGet.config',encoding='utf-8',xml_declaration=True)
+          PY
+          dotnet restore --force-evaluate -p:RestoreLockedMode=false
+          python - <<'PY'
+          import os,pathlib,hashlib
+          root=pathlib.Path(os.environ['GITHUB_WORKSPACE'])
+          a=root/'candidate/DeltaZulu.Forward.0.4.0-qualification.nupkg'
+          b=root/'agent-cache/deltazulu.forward/0.4.0-qualification/deltazulu.forward.0.4.0-qualification.nupkg'
+          assert a.read_bytes()==b.read_bytes()
+          print('AGENT_CANDIDATE_SHA256',hashlib.sha256(a.read_bytes()).hexdigest())
+          PY
+          dotnet restore --locked-mode
+          dotnet build -c Release --no-restore
+          dotnet test -c Release --no-build --no-restore
+          dotnet package list --vulnerable --include-transitive --no-restore
