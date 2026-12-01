@@ -133,11 +133,11 @@ var session = new ForwardSession(connection, new ForwardSessionOptions {
     DedupWindowSize = 4096
 });
 await session.OpenAsync();
-await session.SendTypedBatchAsync(messagePackEncodedBatchBytes);
+await session.SendTypedBatchAsync(batchId, messagePackEncodedBatchBytes);
 await session.CloseAsync();
 ```
 
-`SendTypedBatchAsync` and `SendRawEnvelopeAsync` return once the batch's
+Assign a non-empty batch UUID once per logical batch. For typed batches use the same UUID as the encoded batch. Reuse it and the same payload on retry, including reconnect. The session does not generate retry identities. `SendTypedBatchAsync` and `SendRawEnvelopeAsync` return once the batch's
 `Ack` frame reports durable commit; up to `RequestedWindowSize` batches may
 be in flight at once, and a `Control` frame from the peer can grow, shrink,
 or pause that window mid-session. The lower-level `ForwardFrameReader` can
@@ -172,7 +172,7 @@ var session = await ForwardSession.AcceptAsync(
     });
 ```
 
-Inbound batches are deduplicated by UUID against a bounded window before
+Inbound batches are checked against separate bounded pending and committed sets. A pending duplicate or admission-capacity exhaustion receives a non-success outcome; only a known committed duplicate receives success. Committed UUIDs are cached within a bounded window before
 `BatchHandler` runs. To retain that window across reconnects, create one
 `ForwardDedupWindow` in the collector and assign the same instance to
 `ForwardSessionOptions.DedupWindow` for every accepted session. The default is

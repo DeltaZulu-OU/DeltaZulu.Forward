@@ -1,21 +1,27 @@
 namespace DeltaZulu.Forward;
 
+internal enum ForwardBatchAdmission
+{
+    Started,
+    AlreadyCommitted,
+    InProgress,
+    CapacityExhausted
+}
+
 /// <summary>
-/// A bounded set of recently seen batch UUIDs that can span sessions when the collector shares
-/// the same instance between them. At-least-once delivery makes
-/// duplicate batches guaranteed rather than incidental, and per ADR-7 the receiving side (the
-/// collector) is responsible for deduplicating before decode; this window is the mechanism.
-/// The window is not tied to a <see cref="ForwardSession" /> and therefore can be reused by
-/// fresh sessions after reconnect.
+/// A bounded committed-batch cache and separate bounded in-flight set.
+/// A collector may share this instance across sessions. It is not a durable
+/// receipt store; the collector owns persistent idempotency across restarts.
 /// </summary>
 public sealed class ForwardDedupWindow
 {
     private readonly int _capacity;
     private readonly object _gate = new();
     private readonly Queue<Guid> _order;
-    private readonly HashSet<Guid> _seen;
+    private readonly HashSet<Guid> _committed;
+    private readonly HashSet<Guid> _pending;
 
-    /// <summary>Initializes a dedup window bounded to the given number of batch identifiers.</summary>
+    /// <summary>Initializes a window with independent committed and in-flight limits.</summary>
     public ForwardDedupWindow(int capacity)
     {
         if (capacity <= 0)
@@ -24,78 +30,76 @@ public sealed class ForwardDedupWindow
         }
 
         _capacity = capacity;
-        _seen = new HashSet<Guid>(capacity);
-        _order = new Queue<Guid>(capacity);
+        _committed = new HashSet<Guid>();
+        _pending = new HashSet<Guid>();
+        _order = new Queue<Guid>();
     }
 
-    /// <summary>Gets the configured window capacity.</summary>
+    /// <summary>Gets the maximum number of committed entries and, separately, pending entries.</summary>
     public int Capacity => _capacity;
 
-    /// <summary>Gets the number of batch identifiers currently tracked.</summary>
+    /// <summary>Gets the number of committed batch identifiers currently cached.</summary>
     public int Count
     {
         get
         {
             lock (_gate)
             {
-                return _seen.Count;
+                return _committed.Count;
             }
         }
     }
 
-    /// <summary>Determines whether the given batch identifier is currently tracked as already seen.</summary>
+    /// <summary>Determines whether an identifier is known to have committed.</summary>
     public bool Contains(Guid batchId)
     {
         lock (_gate)
         {
-            return _seen.Contains(batchId);
+            return _committed.Contains(batchId);
         }
     }
 
-    /// <summary>
-    /// Records the batch identifier as seen if it is not already present, evicting the oldest
-    /// entry once the window is full.
-    /// </summary>
-    /// <returns><see langword="true" /> if the batch had not been seen before (admit it for processing); <see langword="false" /> if it is a duplicate.</returns>
-    public bool TryAdmit(Guid batchId)
+    internal ForwardBatchAdmission Begin(Guid batchId)
     {
         lock (_gate)
         {
-            if (!_seen.Add(batchId))
+            if (_committed.Contains(batchId))
             {
-                return false;
+                return ForwardBatchAdmission.AlreadyCommitted;
             }
 
-            _order.Enqueue(batchId);
-            if (_order.Count > _capacity)
+            if (_pending.Contains(batchId))
             {
-                _seen.Remove(_order.Dequeue());
+                return ForwardBatchAdmission.InProgress;
             }
 
-            return true;
+            if (_pending.Count >= _capacity)
+            {
+                return ForwardBatchAdmission.CapacityExhausted;
+            }
+
+            _pending.Add(batchId);
+            return ForwardBatchAdmission.Started;
         }
     }
 
-    /// <summary>
-    /// Removes a previously admitted batch identifier when processing did not reach durable
-    /// commit, allowing a later delivery to retry it.
-    /// </summary>
-    internal void Remove(Guid batchId)
+    internal void Complete(Guid batchId, bool committed)
     {
         lock (_gate)
         {
-            if (!_seen.Remove(batchId))
+            if (!_pending.Remove(batchId))
             {
-                return;
+                throw new InvalidOperationException("No pending admission for this batch.");
             }
 
-            // Removal after a failed commit is uncommon, so rebuilding the bounded FIFO is
-            // preferable to carrying another index solely for this path.
-            var retained = _order.Where(id => id != batchId).ToArray();
-            _order.Clear();
-            foreach (var id in retained)
+            if (committed)
             {
-                _order.Enqueue(id);
+                _committed.Add(batchId);
+                _order.Enqueue(batchId);
+                if (_order.Count > _capacity)
+                {
+                    _committed.Remove(_order.Dequeue());
+                }
             }
         }
     }

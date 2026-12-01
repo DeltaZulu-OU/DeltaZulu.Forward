@@ -235,22 +235,26 @@ public sealed class ForwardSession : IAsyncDisposable
     }
 
     /// <summary>Sends one raw-envelope batch (bytes plus source metadata carried in the payload) and waits for its durable-commit acknowledgement.</summary>
-    public Task<Guid> SendRawEnvelopeAsync(byte[] payload, CancellationToken cancellationToken = default) =>
-        SendBatchAsync(ForwardFrameType.RawEnvelope, payload, cancellationToken);
+    public Task<Guid> SendRawEnvelopeAsync(Guid batchId, byte[] payload, CancellationToken cancellationToken = default) =>
+        SendBatchAsync(ForwardFrameType.RawEnvelope, batchId, payload, cancellationToken);
 
     /// <summary>Sends one MessagePack-encoded <c>ForwardLogBatch</c> and waits for its durable-commit acknowledgement.</summary>
-    public Task<Guid> SendTypedBatchAsync(byte[] payload, CancellationToken cancellationToken = default) =>
-        SendBatchAsync(ForwardFrameType.TypedBatch, payload, cancellationToken);
+    public Task<Guid> SendTypedBatchAsync(Guid batchId, byte[] payload, CancellationToken cancellationToken = default) =>
+        SendBatchAsync(ForwardFrameType.TypedBatch, batchId, payload, cancellationToken);
 
-    private async Task<Guid> SendBatchAsync(ForwardFrameType frameType, byte[] payload, CancellationToken cancellationToken)
+    private async Task<Guid> SendBatchAsync(ForwardFrameType frameType, Guid batchId, byte[] payload, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(payload);
+        if (batchId == Guid.Empty)
+        {
+            throw new ArgumentException("A caller-assigned batch identifier must be non-empty.", nameof(batchId));
+        }
+
         EnsureActive();
 
         await WaitWhileThrottledAsync(cancellationToken).ConfigureAwait(false);
         await _creditWindow.AcquireAsync(cancellationToken).ConfigureAwait(false);
 
-        var batchId = Guid.NewGuid();
         var transactionNumber = _txNr.Next();
         var ackTask = _window.RegisterPending(transactionNumber);
 
@@ -405,33 +409,43 @@ public sealed class ForwardSession : IAsyncDisposable
     private async Task HandleInboundBatchAsync(ForwardFrameRx frame, CancellationToken cancellationToken)
     {
         var envelope = ForwardBatchEnvelope.Decode(frame.Payload);
-        var admitted = _dedupWindow?.TryAdmit(envelope.BatchId) ?? true;
-
         ForwardAckOutcome outcome;
-        if (!admitted)
+        if (envelope.BatchId == Guid.Empty)
         {
-            outcome = new ForwardAckOutcome(0, "duplicate batch, already committed");
-        }
-        else if (_options.BatchHandler is { } handler)
-        {
-            try
-            {
-                outcome = await handler(frame.FrameType, envelope.BatchId, envelope.Payload, cancellationToken).ConfigureAwait(false);
-            }
-            catch
-            {
-                _dedupWindow?.Remove(envelope.BatchId);
-                throw;
-            }
+            outcome = new ForwardAckOutcome(2, "empty batch identifier");
         }
         else
         {
-            outcome = new ForwardAckOutcome(2, "no batch handler configured");
-        }
+            var admission = _dedupWindow?.Begin(envelope.BatchId) ?? ForwardBatchAdmission.Started;
+            switch (admission)
+            {
+                case ForwardBatchAdmission.AlreadyCommitted:
+                    outcome = new ForwardAckOutcome(0, "duplicate batch, already committed");
+                    break;
+                case ForwardBatchAdmission.InProgress:
+                    outcome = new ForwardAckOutcome(1, "batch processing is in progress; retry");
+                    break;
+                case ForwardBatchAdmission.CapacityExhausted:
+                    outcome = new ForwardAckOutcome(1, "batch admission capacity exhausted; retry");
+                    break;
+                case ForwardBatchAdmission.Started:
+                    try
+                    {
+                        outcome = _options.BatchHandler is { } handler
+                            ? await handler(frame.FrameType, envelope.BatchId, envelope.Payload, cancellationToken).ConfigureAwait(false)
+                            : new ForwardAckOutcome(2, "no batch handler configured");
+                    }
+                    catch
+                    {
+                        _dedupWindow?.Complete(envelope.BatchId, committed: false);
+                        throw;
+                    }
 
-        if (admitted && !outcome.Committed)
-        {
-            _dedupWindow?.Remove(envelope.BatchId);
+                    _dedupWindow?.Complete(envelope.BatchId, outcome.Committed);
+                    break;
+                default:
+                    throw new InvalidOperationException("Invalid batch admission outcome.");
+            }
         }
 
         await _connection.WriteFrameAsync(

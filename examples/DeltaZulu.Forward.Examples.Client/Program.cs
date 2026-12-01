@@ -46,7 +46,7 @@ namespace DeltaZulu.Forward.Examples.Client
                     });
 
                     var compressed = compressor.Wrap(Encoding.UTF8.GetBytes(line)).ToArray();
-                    await session.SendTypedBatchAsync(compressed, cts.Token);
+                    await session.SendTypedBatchAsync(Guid.NewGuid(), compressed, cts.Token);
                 }
 
                 Console.WriteLine("Batch sending completed.");

@@ -156,8 +156,11 @@ public sealed class ForwardCoreTests
         var window = new ForwardDedupWindow(4);
         var batchId = Guid.NewGuid();
 
-        Assert.IsTrue(window.TryAdmit(batchId));
-        Assert.IsFalse(window.TryAdmit(batchId));
+        Assert.AreEqual(ForwardBatchAdmission.Started, window.Begin(batchId));
+        Assert.AreEqual(ForwardBatchAdmission.InProgress, window.Begin(batchId));
+        Assert.IsFalse(window.Contains(batchId));
+        window.Complete(batchId, committed: true);
+        Assert.AreEqual(ForwardBatchAdmission.AlreadyCommitted, window.Begin(batchId));
         Assert.IsTrue(window.Contains(batchId));
     }
 
@@ -169,14 +172,30 @@ public sealed class ForwardCoreTests
         var second = Guid.NewGuid();
         var third = Guid.NewGuid();
 
-        Assert.IsTrue(window.TryAdmit(first));
-        Assert.IsTrue(window.TryAdmit(second));
-        Assert.IsTrue(window.TryAdmit(third));
+        foreach (var id in new[] { first, second, third })
+        {
+            Assert.AreEqual(ForwardBatchAdmission.Started, window.Begin(id));
+            window.Complete(id, committed: true);
+        }
 
         Assert.IsFalse(window.Contains(first));
         Assert.IsTrue(window.Contains(second));
         Assert.IsTrue(window.Contains(third));
         Assert.AreEqual(2, window.Count);
+    }
+
+    [TestMethod]
+    public void PendingAdmissionsAreBoundedAndNeverEvicted()
+    {
+        var window = new ForwardDedupWindow(1);
+        var first = Guid.NewGuid();
+        var second = Guid.NewGuid();
+        Assert.AreEqual(ForwardBatchAdmission.Started, window.Begin(first));
+        Assert.AreEqual(ForwardBatchAdmission.CapacityExhausted, window.Begin(second));
+        Assert.AreEqual(ForwardBatchAdmission.InProgress, window.Begin(first));
+        Assert.IsFalse(window.Contains(first));
+        window.Complete(first, committed: false);
+        Assert.AreEqual(ForwardBatchAdmission.Started, window.Begin(second));
     }
 
     [TestMethod]
@@ -389,12 +408,12 @@ public sealed class ForwardCoreTests
         var session = new ForwardSession(connection, new ForwardSessionOptions { RequestedWindowSize = 2 });
         await session.OpenAsync(timeout.Token);
 
-        var send1 = session.SendTypedBatchAsync([1], timeout.Token);
-        var send2 = session.SendTypedBatchAsync([2], timeout.Token);
+        var send1 = session.SendTypedBatchAsync(Guid.NewGuid(), [1], timeout.Token);
+        var send2 = session.SendTypedBatchAsync(Guid.NewGuid(), [2], timeout.Token);
 
         await WaitUntilAsync(() => arrived.Count == 2, timeout.Token);
 
-        var send3 = session.SendTypedBatchAsync([3], timeout.Token);
+        var send3 = session.SendTypedBatchAsync(Guid.NewGuid(), [3], timeout.Token);
         await Task.Delay(100, timeout.Token);
         Assert.HasCount(2, arrived, "third batch must not be sent until the window frees a credit");
         Assert.AreEqual(0, session.CreditWindow.Available);
@@ -425,7 +444,7 @@ public sealed class ForwardCoreTests
         await session.OpenAsync(timeout.Token);
         using var sendTimeout = new CancellationTokenSource(TimeSpan.FromMilliseconds(250));
         await Assert.ThrowsExactlyAsync<TaskCanceledException>(() =>
-            session.SendTypedBatchAsync([1, 2, 3], sendTimeout.Token));
+            session.SendTypedBatchAsync(Guid.NewGuid(), [1, 2, 3], sendTimeout.Token));
 
         await session.CloseAsync(timeout.Token);
 
@@ -457,8 +476,8 @@ public sealed class ForwardCoreTests
         Assert.IsTrue(session.IsActive);
         Assert.IsNotNull(session.SessionId);
 
-        var firstBatchId = await session.SendTypedBatchAsync("payload-one"u8.ToArray(), timeout.Token);
-        var secondBatchId = await session.SendRawEnvelopeAsync("payload-two"u8.ToArray(), timeout.Token);
+        var firstBatchId = await session.SendTypedBatchAsync(Guid.NewGuid(), "payload-one"u8.ToArray(), timeout.Token);
+        var secondBatchId = await session.SendRawEnvelopeAsync(Guid.NewGuid(), "payload-two"u8.ToArray(), timeout.Token);
 
         await session.CloseAsync(timeout.Token);
         await serverTask;
@@ -569,25 +588,85 @@ public sealed class ForwardCoreTests
         {
             await using var connection = new ForwardConnection(IPAddress.Loopback.ToString(), port);
             await connection.ConnectAsync(timeout.Token);
-            var offer = new ForwardHandshakeOffer(ForwardFrameHeader.CurrentProtocolVersion, Guid.Empty, "test-catalog", 4, 16, ForwardCompression.None, []);
-            await connection.WriteFrameAsync(ForwardFrameTx.FromPayload(ForwardFrameType.Hello, offer.Encode()), 1, timeout.Token);
-            Assert.AreEqual(ForwardFrameType.HelloAck, (await connection.ReadFrameAsync(ForwardParserOptions.Default, timeout.Token)).FrameType);
-
-            var payload = new ForwardBatchEnvelope(batchId, [1, 2, 3]).Encode();
-            await connection.WriteFrameAsync(ForwardFrameTx.FromPayload(ForwardFrameType.TypedBatch, payload), 2, timeout.Token);
-            var outcome = ForwardAckCodec.Decode((await connection.ReadFrameAsync(ForwardParserOptions.Default, timeout.Token)).Payload);
-            Assert.IsTrue(outcome.Committed);
-            if (attempt == 1)
-            {
-                Assert.Contains("duplicate", outcome.Detail!);
-            }
-
-            await connection.WriteFrameAsync(ForwardFrameTx.FromFrameType(ForwardFrameType.Close), 3, timeout.Token);
-            Assert.AreEqual(ForwardFrameType.CloseAck, (await connection.ReadFrameAsync(ForwardParserOptions.Default, timeout.Token)).FrameType);
+            await using var session = new ForwardSession(connection, new ForwardSessionOptions { RequestedWindowSize = 4, DedupWindowSize = 16 });
+            await session.OpenAsync(timeout.Token);
+            Assert.AreEqual(batchId, await session.SendTypedBatchAsync(batchId, [1, 2, 3], timeout.Token));
+            await session.CloseAsync(timeout.Token);
         }
 
         await acceptTask;
         Assert.AreEqual(1, handlerInvocations);
+    }
+
+    [TestMethod]
+    public async Task SharedWindowNeverAcknowledgesAnInFlightDuplicateAsCommitted()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        var started = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var calls = 0;
+        var options = new ForwardSessionOptions {
+            DedupWindow = new ForwardDedupWindow(16),
+            BatchHandler = async (_, _, _, ct) =>
+            {
+                Interlocked.Increment(ref calls);
+                started.TrySetResult(true);
+                await release.Task.WaitAsync(ct);
+                return new ForwardAckOutcome(0, null);
+            }
+        };
+
+        async Task ServeAsync()
+        {
+            using var client = await listener.AcceptTcpClientAsync(timeout.Token);
+            await using var connection = ForwardConnection.FromAcceptedClient(client);
+            await using var session = await ForwardSession.AcceptAsync(connection,
+                offer => new ForwardHandshakeAck(true, offer.ProtocolVersion, Guid.NewGuid(), offer.RequestedWindowSize,
+                    offer.DedupWindowSize, offer.CompressionOffered, [], string.Empty), options, timeout.Token);
+            await session.ReceiveLoopCompletion!.WaitAsync(timeout.Token);
+        }
+
+        var servers = Task.WhenAll(ServeAsync(), ServeAsync());
+        try
+        {
+            await using var firstConnection = new ForwardConnection(IPAddress.Loopback.ToString(), port);
+            await using var secondConnection = new ForwardConnection(IPAddress.Loopback.ToString(), port);
+            await firstConnection.ConnectAsync(timeout.Token);
+            await using var first = new ForwardSession(firstConnection);
+            await first.OpenAsync(timeout.Token);
+            await secondConnection.ConnectAsync(timeout.Token);
+            await using var second = new ForwardSession(secondConnection);
+            await second.OpenAsync(timeout.Token);
+
+            var id = Guid.NewGuid();
+            var pending = first.SendTypedBatchAsync(id, [1, 2, 3], timeout.Token);
+            try
+            {
+                await started.Task.WaitAsync(timeout.Token);
+                await Assert.ThrowsExactlyAsync<InvalidOperationException>(() =>
+                    second.SendTypedBatchAsync(id, [1, 2, 3], timeout.Token));
+                Assert.AreEqual(1, Volatile.Read(ref calls));
+            }
+            finally
+            {
+                release.TrySetResult(true);
+            }
+
+            Assert.AreEqual(id, await pending);
+            Assert.AreEqual(id, await second.SendTypedBatchAsync(id, [1, 2, 3], timeout.Token));
+            Assert.AreEqual(1, Volatile.Read(ref calls));
+            await first.CloseAsync(timeout.Token);
+            await second.CloseAsync(timeout.Token);
+            await servers.WaitAsync(timeout.Token);
+        }
+        finally
+        {
+            release.TrySetResult(true);
+            listener.Stop();
+        }
     }
 
     [TestMethod]
@@ -596,10 +675,10 @@ public sealed class ForwardCoreTests
         var window = new ForwardDedupWindow(4);
         var batchId = Guid.NewGuid();
 
-        Assert.IsTrue(window.TryAdmit(batchId));
-        window.Remove(batchId);
+        Assert.AreEqual(ForwardBatchAdmission.Started, window.Begin(batchId));
+        window.Complete(batchId, committed: false);
 
-        Assert.IsTrue(window.TryAdmit(batchId));
+        Assert.AreEqual(ForwardBatchAdmission.Started, window.Begin(batchId));
     }
 
     [TestMethod]
@@ -666,7 +745,7 @@ public sealed class ForwardCoreTests
         // a fixed delay is enough) before issuing a send that must observe it as throttled.
         await WaitUntilAsync(() => session.IsThrottled, timeout.Token);
 
-        var send = session.SendTypedBatchAsync([1], timeout.Token);
+        var send = session.SendTypedBatchAsync(Guid.NewGuid(), [1], timeout.Token);
         await Task.Delay(50, timeout.Token);
         Assert.IsFalse(send.IsCompleted, "send must block while throttled");
 

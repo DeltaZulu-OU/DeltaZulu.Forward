@@ -95,7 +95,7 @@ public sealed class ForwardLoggerProvider : ILoggerProvider, ISupportExternalSco
                         await session.OpenAsync(_stopping.Token).ConfigureAwait(false);
                     }
 
-                    await session.SendRawEnvelopeAsync(Options.Formatter(entry), _stopping.Token).ConfigureAwait(false);
+                    await session.SendRawEnvelopeAsync(Guid.NewGuid(), Options.Formatter(entry), _stopping.Token).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException) when (_stopping.IsCancellationRequested)
                 {
