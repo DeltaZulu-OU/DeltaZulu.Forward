@@ -1052,6 +1052,7 @@ public sealed class ForwardLogBatchCodecTests
     private static ForwardLogBatch MakeBatch(Guid batchId, params ForwardLogRecord[] records) => new()
     {
         BatchId = batchId,
+        CreatedAt = SampleCreatedAt,
         Records = records,
     };
 
@@ -1111,16 +1112,84 @@ public sealed class ForwardLogBatchCodecTests
     }
 
     [TestMethod]
-    public void CodecRoundTripsDateTimeScalarPreservingOffset()
+    [DataRow("2026-01-15T08:09:10.1234567-05:00")]
+    [DataRow("2026-07-23T12:34:56.1234567+02:00")]
+    [DataRow("0001-01-01T00:00:00.0000000+00:00")]
+    [DataRow("9999-12-31T23:59:59.9999999+00:00")]
+    public void CodecRoundTripsDateTimeScalarAsUtc(string text)
     {
-        var original = DateTimeOffset.Parse("2026-01-15T08:09:10.1234567-05:00", CultureInfo.InvariantCulture);
-        var decoded = RoundTripSingleField(original);
+        var original = DateTimeOffset.ParseExact(text, "o", CultureInfo.InvariantCulture);
+        var decoded = Assert.IsInstanceOfType<DateTime>(RoundTripSingleField(original));
+        Assert.AreEqual(DateTimeKind.Utc, decoded.Kind);
+        Assert.AreEqual(original.UtcTicks, decoded.Ticks);
+        Assert.AreEqual(decoded, RoundTripSingleField(decoded));
+    }
 
-        Assert.IsInstanceOfType<DateTimeOffset>(decoded);
-        var typed = (DateTimeOffset)decoded!;
-        Assert.AreEqual(original, typed);
-        Assert.AreEqual(original.Offset, typed.Offset);
-        Assert.AreEqual(original.Ticks, typed.Ticks);
+    [TestMethod]
+    public void CodecRejectsUnspecifiedDateTime()
+    {
+        Assert.ThrowsExactly<NotSupportedException>(() =>
+            RoundTripSingleField(new DateTime(2026, 1, 15, 8, 9, 10, DateTimeKind.Unspecified)));
+    }
+
+    [TestMethod]
+    public void CodecPreservesLocalDateTimeInstant()
+    {
+        var local = new DateTime(2026, 1, 15, 12, 0, 0, DateTimeKind.Local).AddTicks(1234567);
+        var decoded = Assert.IsInstanceOfType<DateTime>(RoundTripSingleField(local));
+        Assert.AreEqual(DateTimeKind.Utc, decoded.Kind);
+        Assert.AreEqual(local.ToUniversalTime().Ticks, decoded.Ticks);
+    }
+
+    [TestMethod]
+    public void CodecRejectsAmbiguousInvalidOrOutOfRangeLocalTimes()
+    {
+        var zone = TimeZoneInfo.Local;
+        // The qualification workflow exercises UTC and a DST-observing zone.
+        foreach (var wall in new[]
+        {
+            DateTime.MinValue, DateTime.MaxValue,
+            new DateTime(2026, 3, 8, 2, 30, 0),
+            new DateTime(2026, 11, 1, 1, 30, 0)
+        })
+        {
+            var local = DateTime.SpecifyKind(wall, DateTimeKind.Local);
+            var utcTicks = wall.Ticks - zone.GetUtcOffset(wall).Ticks;
+            if (zone.IsInvalidTime(wall) || zone.IsAmbiguousTime(wall) ||
+                utcTicks < DateTime.MinValue.Ticks || utcTicks > DateTime.MaxValue.Ticks)
+            {
+                Assert.ThrowsExactly<NotSupportedException>(() => RoundTripSingleField(local));
+            }
+            else
+            {
+                var decoded = Assert.IsInstanceOfType<DateTime>(RoundTripSingleField(local));
+                Assert.AreEqual(DateTimeKind.Utc, decoded.Kind);
+                Assert.AreEqual(utcTicks, decoded.Ticks);
+            }
+        }
+    }
+
+    [TestMethod]
+    public void CodecNormalizesNestedTypedInstantsWithoutChangingStrings()
+    {
+        const string text = "2026-01-15T08:09:10.1234567-05:00";
+        var instant = DateTimeOffset.ParseExact(text, "o", CultureInfo.InvariantCulture);
+        var map = new Dictionary<string, object?>
+        {
+            ["time"] = instant,
+            ["raw"] = text,
+            ["array"] = new object?[] { instant.UtcDateTime, text, null }
+        };
+        var decoded = Assert.IsInstanceOfType<IReadOnlyDictionary<string, object?>>(RoundTripSingleField(map));
+        var utc = Assert.IsInstanceOfType<DateTime>(decoded["time"]);
+        Assert.AreEqual(DateTimeKind.Utc, utc.Kind);
+        Assert.AreEqual(instant.UtcTicks, utc.Ticks);
+        Assert.AreEqual(text, decoded["raw"]);
+        var array = Assert.IsInstanceOfType<IReadOnlyList<object?>>(decoded["array"]);
+        Assert.AreEqual(DateTimeKind.Utc, Assert.IsInstanceOfType<DateTime>(array[0]).Kind);
+        Assert.AreEqual(instant.UtcDateTime, array[0]);
+        Assert.AreEqual(text, array[1]);
+        Assert.IsNull(array[2]);
     }
 
     [TestMethod]
@@ -1259,6 +1328,9 @@ public sealed class ForwardLogBatchCodecTests
         Assert.AreEqual("source-type-1", decoded.Records[0].SourceType);
         Assert.AreEqual("source-name-1", decoded.Records[0].SourceName);
         Assert.AreEqual(SampleCreatedAt, decoded.Records[0].CreatedAt);
+        Assert.AreEqual(TimeSpan.Zero, decoded.Records[0].CreatedAt.Offset);
+        Assert.AreEqual(SampleCreatedAt, decoded.CreatedAt);
+        Assert.AreEqual(TimeSpan.Zero, decoded.CreatedAt.Offset);
         Assert.AreEqual(1L, decoded.Records[0].Fields["a"]);
         Assert.AreEqual(2L, decoded.Records[1].Fields["b"]);
     }

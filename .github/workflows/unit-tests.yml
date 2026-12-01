@@ -14,7 +14,7 @@ on:
       - 'src/**'
       - 'tests/**'
   push:
-    branches: [ main, master ]
+    branches: [ main, master, fix/utc-datetime-carrier ]
     paths:
       - '.github/*.yml'
       - '.github/workflows/*.yml'
@@ -76,6 +76,12 @@ jobs:
 
       - name: Test
         run: dotnet test --configuration Release --no-build --logger "trx;LogFileName=test-results.trx" --results-directory TestResults
+
+      - name: Qualify local time conversion in DST-observing zone
+        if: runner.os != 'Windows'
+        env:
+          TZ: America/New_York
+        run: dotnet test --configuration Release --no-build --filter FullyQualifiedName~ForwardLogBatchCodecTests
 
       - name: Upload test results
         if: always()
