@@ -49,6 +49,21 @@ public sealed class ForwardDateTimeWireTests
         Assert.ThrowsExactly<FormatException>(() => Decode(EncodeLegacyTag4(text)));
     }
 
+    [TestMethod]
+    public void NullBatchOrRecords_AreRejectedDuringMetadataNormalization()
+    {
+        Assert.ThrowsExactly<MessagePackSerializationException>(() => ForwardLogBatchCodec.Decode(new byte[] { 0xc0 }));
+        foreach (var records in new IReadOnlyList<ForwardLogRecord>[] { null!, new ForwardLogRecord[] { null! } })
+        {
+            var bytes = MessagePackSerializer.Serialize(new ForwardLogBatch
+            {
+                BatchId = Guid.NewGuid(),
+                Records = records
+            }, ForwardMessagePackOptions.Instance);
+            Assert.ThrowsExactly<MessagePackSerializationException>(() => ForwardLogBatchCodec.Decode(bytes));
+        }
+    }
+
     private static object? Decode(ReadOnlyMemory<byte> bytes)
     {
         var reader = new MessagePackReader(bytes);

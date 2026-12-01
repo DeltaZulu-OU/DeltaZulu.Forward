@@ -23,6 +23,11 @@ public static class ForwardLogBatchCodec
     public static ForwardLogBatch Decode(ReadOnlyMemory<byte> payload)
     {
         var batch = MessagePackSerializer.Deserialize<ForwardLogBatch>(payload, ForwardMessagePackOptions.Instance);
+        if (batch is null || batch.Records is null || batch.Records.Any(record => record is null))
+        {
+            throw new MessagePackSerializationException("A Forward typed batch must contain a non-null record collection without null records.");
+        }
+
         // Keep metadata's public DateTimeOffset type and existing wire representation.
         // Old batches may carry nonzero offsets; the decoded provenance is UTC.
         return batch with
