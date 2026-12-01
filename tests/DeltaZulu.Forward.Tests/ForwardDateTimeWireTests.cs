@@ -12,10 +12,10 @@ public sealed class ForwardDateTimeWireTests
     [DataRow("2026-07-23T12:34:56.1234567+02:00")]
     [DataRow("0001-01-01T14:00:00.0000000+14:00")]
     [DataRow("9999-12-31T09:59:59.9999999-14:00")]
-    public void LegacyTag4Text_ReadsAsUtcAndReencodesInLegacyGrammar(string text)
+    public void OffsetTag4Text_ReadsAsUtcAndReencodesCanonically(string text)
     {
         var expected = DateTimeOffset.ParseExact(text, "o", CultureInfo.InvariantCulture);
-        var bytes = EncodeLegacyTag4(text);
+        var bytes = EncodeTag4(text);
         var reader = new MessagePackReader(bytes);
         var value = ForwardObjectFormatter.Instance.Deserialize(ref reader, ForwardMessagePackOptions.Instance);
         var utc = Assert.IsInstanceOfType<DateTime>(value);
@@ -27,15 +27,15 @@ public sealed class ForwardDateTimeWireTests
         var writer = new MessagePackWriter(buffer);
         ForwardObjectFormatter.Instance.Serialize(ref writer, utc, ForwardMessagePackOptions.Instance);
         writer.Flush();
-        var legacyReader = new MessagePackReader(buffer.WrittenMemory);
-        Assert.AreEqual(2, legacyReader.ReadArrayHeader());
-        Assert.AreEqual((byte)4, legacyReader.ReadByte());
-        var canonical = legacyReader.ReadString();
+        var canonicalReader = new MessagePackReader(buffer.WrittenMemory);
+        Assert.AreEqual(2, canonicalReader.ReadArrayHeader());
+        Assert.AreEqual((byte)4, canonicalReader.ReadByte());
+        var canonical = canonicalReader.ReadString();
         Assert.AreEqual(expected.ToUniversalTime().ToString("o", CultureInfo.InvariantCulture), canonical);
-        var oldCarrier = DateTimeOffset.ParseExact(canonical!, "o", CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind);
-        Assert.AreEqual(TimeSpan.Zero, oldCarrier.Offset);
-        Assert.AreEqual(expected.UtcTicks, oldCarrier.UtcTicks);
-        Assert.IsTrue(legacyReader.End);
+        var canonicalInstant = DateTimeOffset.ParseExact(canonical!, "o", CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind);
+        Assert.AreEqual(TimeSpan.Zero, canonicalInstant.Offset);
+        Assert.AreEqual(expected.UtcTicks, canonicalInstant.UtcTicks);
+        Assert.IsTrue(canonicalReader.End);
     }
 
     [TestMethod]
@@ -46,7 +46,7 @@ public sealed class ForwardDateTimeWireTests
     [DataRow("not-a-timestamp")]
     public void InvalidTag4Text_IsRejected(string text)
     {
-        Assert.ThrowsExactly<FormatException>(() => Decode(EncodeLegacyTag4(text)));
+        Assert.ThrowsExactly<FormatException>(() => Decode(EncodeTag4(text)));
     }
 
     [TestMethod]
@@ -70,7 +70,7 @@ public sealed class ForwardDateTimeWireTests
         return ForwardObjectFormatter.Instance.Deserialize(ref reader, ForwardMessagePackOptions.Instance);
     }
 
-    private static ReadOnlyMemory<byte> EncodeLegacyTag4(string text)
+    private static ReadOnlyMemory<byte> EncodeTag4(string text)
     {
         var buffer = new ArrayBufferWriter<byte>();
         var writer = new MessagePackWriter(buffer);

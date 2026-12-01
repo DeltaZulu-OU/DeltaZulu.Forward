@@ -3,7 +3,7 @@ using MessagePack;
 namespace DeltaZulu.Forward;
 
 /// <summary>
-/// The only public surface for converting a <see cref="ForwardLogBatch" /> to and from its
+/// The public batch surface for converting a <see cref="ForwardLogBatch" /> to and from its
 /// MessagePack wire representation (<c>FWD-CONTRACT-v1</c> §3). The encoded bytes are the
 /// payload of a <see cref="ForwardFrameType.TypedBatch" /> frame, carried inside (not in
 /// place of) the outer <see cref="ForwardBatchEnvelope" />.
@@ -29,7 +29,7 @@ public static class ForwardLogBatchCodec
         }
 
         // Keep metadata's public DateTimeOffset type and existing wire representation.
-        // Old batches may carry nonzero offsets; the decoded provenance is UTC.
+        // Explicit offset-bearing metadata is interpreted as UTC.
         return batch with
         {
             CreatedAt = batch.CreatedAt.ToUniversalTime(),

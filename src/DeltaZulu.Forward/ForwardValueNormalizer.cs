@@ -20,10 +20,18 @@ internal static class ForwardValueNormalizer
         var records = new List<ForwardLogRecord>(batch.Records.Count);
         foreach (var record in batch.Records)
         {
-            records.Add(record with { CreatedAt = record.CreatedAt.ToUniversalTime(), Fields = NormalizeFields(record.Fields) });
+            records.Add(NormalizeRecord(record));
         }
 
         return batch with { CreatedAt = batch.CreatedAt.ToUniversalTime(), Records = records };
+    }
+
+    /// <summary>Normalizes an individual record using the same scalar rules as a batch.</summary>
+    public static ForwardLogRecord NormalizeRecord(ForwardLogRecord record)
+    {
+        ArgumentNullException.ThrowIfNull(record);
+        ArgumentNullException.ThrowIfNull(record.Fields);
+        return record with { CreatedAt = record.CreatedAt.ToUniversalTime(), Fields = NormalizeFields(record.Fields) };
     }
 
     private static IReadOnlyDictionary<string, object?> NormalizeFields(IReadOnlyDictionary<string, object?> fields)

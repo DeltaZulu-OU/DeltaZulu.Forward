@@ -54,8 +54,8 @@ public sealed record ForwardLogRecord
     // because the information was never captured. That is why they are contract fields
     // now rather than a contract revision later.
     //
-    // All are optional so a v1 producer still round-trips, and all are nullable rather
-    // than defaulted so "not sent" stays distinguishable from "sent as the zero value".
+    // Provenance may be unavailable in the current record; nullable fields distinguish
+    // unavailable evidence from a stated zero value. This is not a legacy producer contract.
 
     /// <summary>Gets the collection tier that produced this record, if stated.</summary>
     /// <remarks>

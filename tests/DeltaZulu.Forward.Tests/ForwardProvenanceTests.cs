@@ -152,10 +152,9 @@ public sealed class ForwardProvenanceTests
     }
 
     [TestMethod]
-    public void AV1PayloadWithNoProvenanceStillDecodes()
+    public void CurrentRecordWithoutOptionalProvenanceRetainsAbsence()
     {
-        // Backward compatibility: the rollout has a compatibility window during which
-        // v1 producers are still sending.
+        // Optional provenance can be unavailable in the current record; preserve absence.
         var batch = new ForwardLogBatch
         {
             BatchId = Guid.NewGuid(),
