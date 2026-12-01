@@ -125,6 +125,23 @@ public sealed class ForwardObjectFormatterSecurityTests
         Assert.AreEqual("ALPHA-value", map["ALPHA"]);
     }
 
+    [TestMethod]
+    public void DuplicateMapKeysAreRejected()
+    {
+        var buffer = new ArrayBufferWriter<byte>();
+        var writer = new MessagePackWriter(buffer);
+        writer.WriteArrayHeader(2);
+        writer.Write((byte)8);
+        writer.WriteMapHeader(2);
+        writer.Write("same");
+        writer.WriteNil();
+        writer.Write("same");
+        writer.WriteNil();
+        writer.Flush();
+
+        Assert.ThrowsExactly<MessagePackSerializationException>(() => Decode(buffer.WrittenMemory));
+    }
+
     private static object? Decode(ReadOnlyMemory<byte> payload)
     {
         var reader = new MessagePackReader(payload);

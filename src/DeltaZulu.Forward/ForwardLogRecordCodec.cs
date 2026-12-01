@@ -35,10 +35,15 @@ public static class ForwardLogRecordCodec
                 "A Forward record payload must contain exactly one non-null record with its required fields.");
         }
 
+        if (ForwardConversionLossValidator.GetError(record) is { } error)
+        {
+            throw new MessagePackSerializationException(error);
+        }
+
         return record with { CreatedAt = record.CreatedAt.ToUniversalTime() };
     }
 
-    private static bool HasRequiredFields(ForwardLogRecord record) =>
+    internal static bool HasRequiredFields(ForwardLogRecord record) =>
         record.Fields is not null && record.DeliveryId is not null && record.AgentId is not null &&
         record.SourceType is not null && record.SourceName is not null && record.RecordId is not null;
 }

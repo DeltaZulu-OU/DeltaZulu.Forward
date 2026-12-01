@@ -35,7 +35,10 @@ internal enum ForwardValueTag : byte
     Map = 8,
 
     /// <summary>A dynamic array (<see cref="IReadOnlyList{T}" />) value.</summary>
-    Array = 9
+    Array = 9,
+
+    /// <summary>A canonical KQL int (<see cref="int" />) value.</summary>
+    Int = 10
 }
 
 /// <summary>
@@ -71,6 +74,12 @@ internal sealed class ForwardObjectFormatter : IMessagePackFormatter<object?>
                 writer.Write(b);
                 return;
 
+            case int i:
+                writer.WriteArrayHeader(2);
+                writer.Write((byte)ForwardValueTag.Int);
+                writer.Write(i);
+                return;
+
             case long l:
                 writer.WriteArrayHeader(2);
                 writer.Write((byte)ForwardValueTag.Long);
@@ -92,8 +101,7 @@ internal sealed class ForwardObjectFormatter : IMessagePackFormatter<object?>
             case DateTime { Kind: DateTimeKind.Utc } utc:
                 writer.WriteArrayHeader(2);
                 writer.Write((byte)ForwardValueTag.DateTime);
-                // Keep the historical seven fractional digits and explicit +00:00
-                // offset so existing DateTimeOffset readers can decode new batches.
+                // Preserve seven fractional digits and explicit UTC offset.
                 writer.Write(new DateTimeOffset(utc).ToString("o", CultureInfo.InvariantCulture));
                 return;
 
@@ -164,6 +172,7 @@ internal sealed class ForwardObjectFormatter : IMessagePackFormatter<object?>
         {
             ForwardValueTag.Bool => reader.ReadBoolean(),
             ForwardValueTag.Long => reader.ReadInt64(),
+            ForwardValueTag.Int => reader.ReadInt32(),
             ForwardValueTag.Double => reader.ReadDouble(),
             ForwardValueTag.String => reader.ReadString(),
             ForwardValueTag.DateTime => System.DateTimeOffset.ParseExact(
@@ -207,7 +216,10 @@ internal sealed class ForwardObjectFormatter : IMessagePackFormatter<object?>
             for (var i = 0; i < count; i++)
             {
                 var key = reader.ReadString()!;
-                map[key] = Deserialize(ref reader, options);
+                if (!map.TryAdd(key, Deserialize(ref reader, options)))
+                {
+                    throw new MessagePackSerializationException("Duplicate key in Forward map.");
+                }
             }
 
             return map;

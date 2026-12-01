@@ -5,7 +5,7 @@ namespace DeltaZulu.Forward;
 /// <summary>
 /// Normalizes <see cref="ForwardLogRecord.Fields" /> values down to the ten KQL scalar
 /// types (contract <c>FWD-CONTRACT-v1</c> §1) plus dynamic maps/arrays and
-/// <see langword="null" />. Widening/aliased CLR inputs (e.g. <see cref="int" />,
+/// <see langword="null" />. Widening/aliased CLR inputs (e.g. <see cref="short" />,
 /// <see cref="float" />, <see cref="DateTime" />) are converted to their canonical scalar;
 /// anything that does not fit the allowed set is rejected with
 /// <see cref="NotSupportedException" /> rather than passed through silently.
@@ -17,6 +17,7 @@ internal static class ForwardValueNormalizer
     {
         ArgumentNullException.ThrowIfNull(batch);
 
+        ArgumentNullException.ThrowIfNull(batch.Records);
         var records = new List<ForwardLogRecord>(batch.Records.Count);
         foreach (var record in batch.Records)
         {
@@ -30,13 +31,22 @@ internal static class ForwardValueNormalizer
     public static ForwardLogRecord NormalizeRecord(ForwardLogRecord record)
     {
         ArgumentNullException.ThrowIfNull(record);
-        ArgumentNullException.ThrowIfNull(record.Fields);
-        return record with { CreatedAt = record.CreatedAt.ToUniversalTime(), Fields = NormalizeFields(record.Fields) };
+        if (!ForwardLogRecordCodec.HasRequiredFields(record))
+        {
+            throw new ArgumentException("A Forward record must contain its required fields.", nameof(record));
+        }
+        var normalized = record with { CreatedAt = record.CreatedAt.ToUniversalTime(), Fields = NormalizeFields(record.Fields) };
+        if (ForwardConversionLossValidator.GetError(normalized) is { } error)
+        {
+            throw new ArgumentException(error, nameof(record));
+        }
+        return normalized;
     }
 
     private static IReadOnlyDictionary<string, object?> NormalizeFields(IReadOnlyDictionary<string, object?> fields)
     {
-        var normalized = new Dictionary<string, object?>(fields.Count, StringComparer.Ordinal);
+        var normalized = new Dictionary<string, object?>(fields.Count,
+            MessagePack.MessagePackSecurity.UntrustedData.GetEqualityComparer<string>());
         foreach (var pair in fields)
         {
             normalized[pair.Key] = Normalize(pair.Value);
@@ -51,7 +61,7 @@ internal static class ForwardValueNormalizer
         null => null,
         bool b => b,
         long l => l,
-        int i => (long)i,
+        int i => i,
         short s => (long)s,
         sbyte sb => (long)sb,
         byte by => (long)by,

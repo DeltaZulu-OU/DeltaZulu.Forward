@@ -22,10 +22,20 @@ public static class ForwardLogBatchCodec
     /// <summary>Decodes a batch from its MessagePack wire representation.</summary>
     public static ForwardLogBatch Decode(ReadOnlyMemory<byte> payload)
     {
-        var batch = MessagePackSerializer.Deserialize<ForwardLogBatch>(payload, ForwardMessagePackOptions.Instance);
-        if (batch is null || batch.Records is null || batch.Records.Any(record => record is null))
+        var reader = new MessagePackReader(payload);
+        var batch = MessagePackSerializer.Deserialize<ForwardLogBatch>(ref reader, ForwardMessagePackOptions.Instance);
+        if (batch is null || batch.Records is null || !reader.End ||
+            batch.Records.Any(record => record is null || !ForwardLogRecordCodec.HasRequiredFields(record)))
         {
-            throw new MessagePackSerializationException("A Forward typed batch must contain a non-null record collection without null records.");
+            throw new MessagePackSerializationException("A Forward typed batch must contain exactly one batch with valid required record fields.");
+        }
+
+        foreach (var record in batch.Records)
+        {
+            if (ForwardConversionLossValidator.GetError(record) is { } error)
+            {
+                throw new MessagePackSerializationException(error);
+            }
         }
 
         // Keep metadata's public DateTimeOffset type and existing wire representation.

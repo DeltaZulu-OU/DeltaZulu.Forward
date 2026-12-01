@@ -3,7 +3,7 @@ namespace DeltaZulu.Forward;
 /// <summary>
 /// A single KQL-aligned log record forwarded over DeltaZulu.Forward. <see cref="Fields" />
 /// is restricted, after normalization, to the ten KQL scalar types (<see cref="bool" />,
-/// <see cref="long" />, <see cref="double" />, <see cref="string" />,
+/// <see cref="int" />, <see cref="long" />, <see cref="double" />, <see cref="string" />,
 /// <see cref="DateTime" /> (UTC), <see cref="TimeSpan" />, <see cref="Guid" />,
 /// <see cref="decimal" />, dynamic maps/arrays, and <see langword="null" />) — never an
 /// upstream producer's internal event model.
@@ -71,6 +71,11 @@ public sealed record ForwardLogRecord
     /// stated any reason, the second means a producer stated there were none.
     /// </remarks>
     public IReadOnlyDictionary<string, ForwardNullReason>? NullReasons { get; init; }
+
+    /// <summary>Gets sparse scalar conversion-loss evidence, keyed by the exact field name.</summary>
+    /// <remarks>Independent of collection absence. Null means not reported; an empty map means no losses reported.
+    /// The reason and declared type are supplied by the semantic normalization boundary, never inferred here.</remarks>
+    public IReadOnlyDictionary<string, ForwardConversionLoss>? ConversionLosses { get; init; }
 
     /// <summary>
     /// Gets the version of the tier-by-field availability matrix in force when this

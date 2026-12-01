@@ -31,6 +31,7 @@ public sealed class ForwardLogRecordCodecTests
         {
             ["bool"] = true,
             ["long"] = long.MinValue,
+            ["int"] = int.MinValue,
             ["real"] = 1.25,
             ["text"] = literal,
             ["time"] = instant,
@@ -53,6 +54,7 @@ public sealed class ForwardLogRecordCodecTests
         Assert.AreEqual(ForwardNullReason.AccessDenied, decoded.NullReasons!["unavailable"]);
         Assert.AreEqual(true, Assert.IsInstanceOfType<bool>(decoded.Fields["bool"]));
         Assert.AreEqual(long.MinValue, Assert.IsInstanceOfType<long>(decoded.Fields["long"]));
+        Assert.AreEqual(int.MinValue, Assert.IsInstanceOfType<int>(decoded.Fields["int"]));
         Assert.AreEqual(1.25, Assert.IsInstanceOfType<double>(decoded.Fields["real"]));
         Assert.AreEqual(literal, Assert.IsInstanceOfType<string>(decoded.Fields["text"]));
         var utc = Assert.IsInstanceOfType<DateTime>(decoded.Fields["time"]);

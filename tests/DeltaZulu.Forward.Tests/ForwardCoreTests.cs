@@ -1080,11 +1080,11 @@ public sealed class ForwardLogBatchCodecTests
     }
 
     [TestMethod]
-    public void CodecNormalizesIntToLongScalar()
+    public void CodecRoundTripsIntScalar()
     {
         var decoded = RoundTripSingleField(42);
-        Assert.IsInstanceOfType<long>(decoded);
-        Assert.AreEqual(42L, decoded);
+        Assert.IsInstanceOfType<int>(decoded);
+        Assert.AreEqual(42, decoded);
     }
 
     [TestMethod]
@@ -1254,7 +1254,7 @@ public sealed class ForwardLogBatchCodecTests
         Assert.IsInstanceOfType<IReadOnlyList<object?>>(decoded);
         var typed = (IReadOnlyList<object?>)decoded!;
         Assert.AreEqual(4, typed.Count);
-        Assert.AreEqual(1L, typed[0]);
+        Assert.AreEqual(1, typed[0]);
         Assert.AreEqual("two", typed[1]);
         Assert.AreEqual(3.0, typed[2]);
         Assert.IsNull(typed[3]);
@@ -1284,7 +1284,7 @@ public sealed class ForwardLogBatchCodecTests
         var nested = (IReadOnlyDictionary<string, object?>)typed["nested"]!;
         var deep = (IReadOnlyList<object?>)nested["deep"]!;
         var deepMap = (IReadOnlyDictionary<string, object?>)deep[0]!;
-        Assert.AreEqual(1L, deepMap["k"]);
+        Assert.AreEqual(1, deepMap["k"]);
     }
 
     [TestMethod]
