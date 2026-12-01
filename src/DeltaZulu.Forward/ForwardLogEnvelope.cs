@@ -4,7 +4,7 @@ namespace DeltaZulu.Forward;
 /// A single KQL-aligned log record forwarded over DeltaZulu.Forward. <see cref="Fields" />
 /// is restricted, after normalization, to the ten KQL scalar types (<see cref="bool" />,
 /// <see cref="long" />, <see cref="double" />, <see cref="string" />,
-/// <see cref="DateTimeOffset" />, <see cref="TimeSpan" />, <see cref="Guid" />,
+/// <see cref="DateTime" /> (UTC), <see cref="TimeSpan" />, <see cref="Guid" />,
 /// <see cref="decimal" />, dynamic maps/arrays, and <see langword="null" />) — never an
 /// upstream producer's internal event model.
 /// </summary>
@@ -37,7 +37,7 @@ public sealed record ForwardLogRecord
     /// <summary>Gets the identifier of this record, unique within its batch.</summary>
     public required string RecordId { get; init; }
 
-    /// <summary>Gets the instant this record was created.</summary>
+    /// <summary>Gets the instant this record was created; encoded and decoded in UTC.</summary>
     public required DateTimeOffset CreatedAt { get; init; }
 
     /// <summary>
@@ -131,7 +131,7 @@ public sealed record ForwardLogBatch
     /// <summary>Gets the batch identifier, the unit of deduplication and acknowledgement.</summary>
     public required Guid BatchId { get; init; }
 
-    /// <summary>Gets the instant this batch was created.</summary>
+    /// <summary>Gets the instant this batch was created; encoded and decoded in UTC.</summary>
     public DateTimeOffset CreatedAt { get; init; } = DateTimeOffset.UtcNow;
 
     /// <summary>Gets the records carried by this batch.</summary>

@@ -19,8 +19,8 @@ internal enum ForwardValueTag : byte
     /// <summary>A <see cref="string" /> value.</summary>
     String = 3,
 
-    /// <summary>A <see cref="DateTimeOffset" /> value.</summary>
-    DateTimeOffset = 4,
+    /// <summary>A UTC <see cref="DateTime" /> value; the wire payload remains offset-bearing round-trip text.</summary>
+    DateTime = 4,
 
     /// <summary>A <see cref="TimeSpan" /> value.</summary>
     TimeSpan = 5,
@@ -43,7 +43,7 @@ internal enum ForwardValueTag : byte
 /// <c>[tag, payload]</c> pair so every one of the ten KQL scalars (plus dynamic
 /// maps/arrays and <see langword="null" />) round-trips as its exact CLR type. Plain
 /// MessagePack/"typeless" inference is lossy at the <see cref="object" /> boundary — for
-/// example <see cref="DateTimeOffset" /> and <see cref="decimal" /> would otherwise both
+/// example <see cref="DateTime" /> and <see cref="decimal" /> would otherwise both
 /// decode as ambiguous strings — so this formatter is registered ahead of the contractless
 /// resolver for every <see cref="object" />-typed field value.
 /// </summary>
@@ -89,10 +89,12 @@ internal sealed class ForwardObjectFormatter : IMessagePackFormatter<object?>
                 writer.Write(s);
                 return;
 
-            case DateTimeOffset dto:
+            case DateTime { Kind: DateTimeKind.Utc } utc:
                 writer.WriteArrayHeader(2);
-                writer.Write((byte)ForwardValueTag.DateTimeOffset);
-                writer.Write(dto.ToString("o", CultureInfo.InvariantCulture));
+                writer.Write((byte)ForwardValueTag.DateTime);
+                // Keep the historical seven fractional digits and explicit +00:00
+                // offset so existing DateTimeOffset readers can decode new batches.
+                writer.Write(new DateTimeOffset(utc).ToString("o", CultureInfo.InvariantCulture));
                 return;
 
             case TimeSpan ts:
@@ -164,8 +166,9 @@ internal sealed class ForwardObjectFormatter : IMessagePackFormatter<object?>
             ForwardValueTag.Long => reader.ReadInt64(),
             ForwardValueTag.Double => reader.ReadDouble(),
             ForwardValueTag.String => reader.ReadString(),
-            ForwardValueTag.DateTimeOffset => System.DateTimeOffset.ParseExact(
-                reader.ReadString()!, "o", CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind),
+            ForwardValueTag.DateTime => System.DateTimeOffset.ParseExact(
+                reader.ReadString()!, "yyyy-MM-dd'T'HH:mm:ss.fffffffzzz",
+                CultureInfo.InvariantCulture, DateTimeStyles.None).UtcDateTime,
             ForwardValueTag.TimeSpan => new TimeSpan(reader.ReadInt64()),
             ForwardValueTag.Guid => System.Guid.ParseExact(reader.ReadString()!, "D"),
             ForwardValueTag.Decimal => decimal.Parse(reader.ReadString()!, CultureInfo.InvariantCulture),

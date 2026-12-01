@@ -20,10 +20,10 @@ internal static class ForwardValueNormalizer
         var records = new List<ForwardLogRecord>(batch.Records.Count);
         foreach (var record in batch.Records)
         {
-            records.Add(record with { Fields = NormalizeFields(record.Fields) });
+            records.Add(record with { CreatedAt = record.CreatedAt.ToUniversalTime(), Fields = NormalizeFields(record.Fields) });
         }
 
-        return batch with { Records = records };
+        return batch with { CreatedAt = batch.CreatedAt.ToUniversalTime(), Records = records };
     }
 
     private static IReadOnlyDictionary<string, object?> NormalizeFields(IReadOnlyDictionary<string, object?> fields)
@@ -53,7 +53,7 @@ internal static class ForwardValueNormalizer
         double d => d,
         float f => (double)f,
         string str => str,
-        DateTimeOffset dto => dto,
+        DateTimeOffset dto => dto.UtcDateTime,
         DateTime dt => NormalizeDateTime(dt),
         TimeSpan ts => ts,
         Guid g => g,
@@ -64,10 +64,34 @@ internal static class ForwardValueNormalizer
             $"Field value of type '{value.GetType()}' is not a supported KQL scalar, dynamic map, or dynamic array.")
     };
 
-    private static DateTimeOffset NormalizeDateTime(DateTime dt) =>
-        dt.Kind == DateTimeKind.Local
-            ? new DateTimeOffset(dt)
-            : new DateTimeOffset(DateTime.SpecifyKind(dt, DateTimeKind.Utc));
+    private static DateTime NormalizeDateTime(DateTime dt)
+    {
+        if (dt.Kind == DateTimeKind.Utc)
+        {
+            return dt;
+        }
+
+        if (dt.Kind != DateTimeKind.Local)
+        {
+            throw new NotSupportedException("An unspecified DateTime does not identify a UTC instant.");
+        }
+
+        // Match the KQL datetime contract without a dependency on the Kusto parser.
+        var wallClock = DateTime.SpecifyKind(dt, DateTimeKind.Unspecified);
+        var zone = TimeZoneInfo.Local;
+        if (zone.IsInvalidTime(wallClock) || zone.IsAmbiguousTime(wallClock))
+        {
+            throw new NotSupportedException("An ambiguous or invalid local DateTime does not identify a UTC instant.");
+        }
+
+        var ticks = wallClock.Ticks - zone.GetUtcOffset(wallClock).Ticks;
+        if (ticks < DateTime.MinValue.Ticks || ticks > DateTime.MaxValue.Ticks)
+        {
+            throw new NotSupportedException("The local DateTime is outside the representable UTC range.");
+        }
+
+        return new DateTime(ticks, DateTimeKind.Utc);
+    }
 
     private static IReadOnlyList<object?> NormalizeArray(IEnumerable enumerable)
     {

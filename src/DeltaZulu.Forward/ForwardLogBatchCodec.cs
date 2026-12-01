@@ -20,6 +20,18 @@ public static class ForwardLogBatchCodec
     }
 
     /// <summary>Decodes a batch from its MessagePack wire representation.</summary>
-    public static ForwardLogBatch Decode(ReadOnlyMemory<byte> payload) =>
-        MessagePackSerializer.Deserialize<ForwardLogBatch>(payload, ForwardMessagePackOptions.Instance);
+    public static ForwardLogBatch Decode(ReadOnlyMemory<byte> payload)
+    {
+        var batch = MessagePackSerializer.Deserialize<ForwardLogBatch>(payload, ForwardMessagePackOptions.Instance);
+        // Keep metadata's public DateTimeOffset type and existing wire representation.
+        // Old batches may carry nonzero offsets; the decoded provenance is UTC.
+        return batch with
+        {
+            CreatedAt = batch.CreatedAt.ToUniversalTime(),
+            Records = batch.Records.Select(record => record with
+            {
+                CreatedAt = record.CreatedAt.ToUniversalTime()
+            }).ToArray()
+        };
+    }
 }
