@@ -32,7 +32,7 @@ public static class ForwardLogBatchCodec
 
         foreach (var record in batch.Records)
         {
-            if (ForwardConversionLossValidator.GetError(record) is { } error)
+            if ((ForwardConversionLossValidator.GetError(record) ?? ForwardSchemaProvenanceValidator.GetError(record)) is { } error)
             {
                 throw new MessagePackSerializationException(error);
             }

@@ -77,6 +77,14 @@ public sealed record ForwardLogRecord
     /// The reason and declared type are supplied by the semantic normalization boundary, never inferred here.</remarks>
     public IReadOnlyDictionary<string, ForwardConversionLoss>? ConversionLosses { get; init; }
 
+    /// <summary>Authoritative scalar declarations for retained fields, not inferred from carriers.
+    /// Null means not reported; an empty map means no declarations were supplied.</summary>
+    public IReadOnlyDictionary<string, string>? DeclaredFieldTypes { get; init; }
+
+    /// <summary>Receiving schema conflicts that caused the source record to be retained
+    /// without evaluating an incompatible profile. Independent of conversion losses.</summary>
+    public IReadOnlyList<ForwardSchemaConflict>? SchemaConflicts { get; init; }
+
     /// <summary>
     /// Gets the version of the tier-by-field availability matrix in force when this
     /// record was written.

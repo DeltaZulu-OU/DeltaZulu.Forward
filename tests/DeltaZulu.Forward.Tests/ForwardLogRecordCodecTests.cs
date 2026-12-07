@@ -82,6 +82,78 @@ public sealed class ForwardLogRecordCodecTests
     }
 
     [TestMethod]
+    public void SchemaProvenanceSurvivesRecordAndBatchCodecs()
+    {
+        var record = MakeRecord(new Dictionary<string, object?> { ["port"] = "0042", ["lost"] = null }) with {
+            DeclaredFieldTypes = new Dictionary<string, string> { ["port"] = "string", ["lost"] = "long" },
+            ConversionLosses = new Dictionary<string, ForwardConversionLoss> {
+                ["lost"] = new() { DeclaredType = "long", Reason = "Unrepresentable" }
+            },
+            SchemaConflicts = [new("port", "string", "int"), new("lost", "long", "string")]
+        };
+        var decoded = ForwardLogRecordCodec.Decode(ForwardLogRecordCodec.Encode(record));
+        var batch = ForwardLogBatchCodec.Decode(ForwardLogBatchCodec.Encode(new() {
+            BatchId = Guid.NewGuid(), Records = [decoded]
+        }));
+        foreach (var item in new[] { decoded, batch.Records.Single() })
+        {
+            Assert.AreEqual("0042", item.Fields["port"]);
+            Assert.AreEqual("string", item.DeclaredFieldTypes!["port"]);
+            Assert.AreEqual("long", item.DeclaredFieldTypes["lost"]);
+            Assert.AreEqual(record.ConversionLosses["lost"], item.ConversionLosses!["lost"]);
+            Assert.AreSequenceEqual(record.SchemaConflicts, item.SchemaConflicts!);
+        }
+    }
+
+    [TestMethod]
+    [DataRow("port", "int")]
+    [DataRow("PORT", "string")]
+    [DataRow("port", "unknown")]
+    public void SchemaProvenanceRejectsInvalidDeclarationOnBothCodecs(string field, string type)
+    {
+        var record = MakeRecord(new Dictionary<string, object?> { ["port"] = "0042" }) with {
+            DeclaredFieldTypes = new Dictionary<string, string> { [field] = type }
+        };
+        var batch = new ForwardLogBatch { BatchId = Guid.NewGuid(), Records = [record] };
+        Assert.ThrowsExactly<ArgumentException>(() => ForwardLogRecordCodec.Encode(record));
+        Assert.ThrowsExactly<ArgumentException>(() => ForwardLogBatchCodec.Encode(batch));
+        Assert.ThrowsExactly<MessagePackSerializationException>(() => ForwardLogRecordCodec.Decode(
+            MessagePackSerializer.Serialize(record, ForwardMessagePackOptions.Instance)));
+        Assert.ThrowsExactly<MessagePackSerializationException>(() => ForwardLogBatchCodec.Decode(
+            MessagePackSerializer.Serialize(batch, ForwardMessagePackOptions.Instance)));
+    }
+
+    [TestMethod]
+    public void SchemaProvenanceRejectsInventedConflictAndContradictoryLoss()
+    {
+        var record = MakeRecord(new Dictionary<string, object?> { ["value"] = null }) with {
+            DeclaredFieldTypes = new Dictionary<string, string> { ["value"] = "long" }
+        };
+        Assert.ThrowsExactly<ArgumentException>(() => ForwardLogRecordCodec.Encode(record with {
+            SchemaConflicts = [new("value", "int", "string")]
+        }));
+        Assert.ThrowsExactly<ArgumentException>(() => ForwardLogRecordCodec.Encode(record with {
+            ConversionLosses = new Dictionary<string, ForwardConversionLoss> {
+                ["value"] = new() { DeclaredType = "int", Reason = "OutOfRange" }
+            }
+        }));
+    }
+
+    [TestMethod]
+    public void SchemaProvenanceDistinguishesUnreportedAndEmpty()
+    {
+        var record = MakeRecord(new Dictionary<string, object?> { ["port"] = "0042" });
+        var absent = ForwardLogRecordCodec.Decode(ForwardLogRecordCodec.Encode(record));
+        Assert.IsNull(absent.DeclaredFieldTypes);
+        Assert.IsNull(absent.SchemaConflicts);
+        var empty = ForwardLogRecordCodec.Decode(ForwardLogRecordCodec.Encode(record with {
+            DeclaredFieldTypes = new Dictionary<string, string>(), SchemaConflicts = []
+        }));
+        Assert.HasCount(0, empty.DeclaredFieldTypes!);
+        Assert.HasCount(0, empty.SchemaConflicts!);
+    }
+
+    [TestMethod]
     public void RecordEncode_RejectsUnspecifiedTimestamp()
     {
         var record = MakeRecord(new Dictionary<string, object?> { ["time"] = new DateTime(2026, 1, 15) });

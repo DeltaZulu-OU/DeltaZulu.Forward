@@ -36,7 +36,7 @@ internal static class ForwardValueNormalizer
             throw new ArgumentException("A Forward record must contain its required fields.", nameof(record));
         }
         var normalized = record with { CreatedAt = record.CreatedAt.ToUniversalTime(), Fields = NormalizeFields(record.Fields) };
-        if (ForwardConversionLossValidator.GetError(normalized) is { } error)
+        if ((ForwardConversionLossValidator.GetError(normalized) ?? ForwardSchemaProvenanceValidator.GetError(normalized)) is { } error)
         {
             throw new ArgumentException(error, nameof(record));
         }

@@ -35,7 +35,7 @@ public static class ForwardLogRecordCodec
                 "A Forward record payload must contain exactly one non-null record with its required fields.");
         }
 
-        if (ForwardConversionLossValidator.GetError(record) is { } error)
+        if ((ForwardConversionLossValidator.GetError(record) ?? ForwardSchemaProvenanceValidator.GetError(record)) is { } error)
         {
             throw new MessagePackSerializationException(error);
         }

@@ -41,8 +41,7 @@ internal static class ForwardConversionLossValidator
                 return "Conversion-loss provenance must identify an existing field and contain an explicit diagnostic.";
             }
 
-            if (loss.DeclaredType is not ("bool" or "int" or "long" or "real" or "decimal" or
-                "string" or "datetime" or "timespan" or "guid" or "dynamic"))
+            if (!ForwardSchemaProvenanceValidator.IsCanonicalType(loss.DeclaredType))
             {
                 return "Conversion-loss provenance requires a canonical declared KQL scalar type.";
             }
