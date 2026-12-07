@@ -65,6 +65,10 @@ public sealed record ForwardLogRecord
     /// Null means unreported; this does not assert acquisition of underlying storage bytes.</summary>
     public bool? RawPreserved { get; init; }
 
+    /// <summary>Stable diagnostic code for a retained event whose profile evaluation failed.
+    /// This is distinct from schema conflicts, conversion loss and intentional filtering.</summary>
+    public string? QueryFailure { get; init; }
+
     // ---- FWD-CONTRACT-v2 provenance -------------------------------------------------
     //
     // Every field below records something knowable only at the moment of writing. None

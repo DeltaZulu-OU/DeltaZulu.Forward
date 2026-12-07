@@ -162,7 +162,7 @@ public sealed class ForwardLogRecordCodecTests
             AcquisitionId = "acquisition-1", QueryResultId = "result-1", RawPreserved = true,
             DerivedFieldSources = new Dictionary<string, string?> { ["Alias"] = "ProcessId", ["Computed"] = null },
             Enrichment = new Dictionary<string, object?> { ["ProcessId"] = 7L, ["timestamp"] = DateTimeOffset.UnixEpoch },
-            HopCount = 1
+            HopCount = 1, QueryFailure = "evaluation-error"
         };
         var first = ForwardLogRecordCodec.Decode(ForwardLogRecordCodec.Encode(record));
         var second = ForwardLogBatchCodec.Decode(ForwardLogBatchCodec.Encode(new() {
@@ -170,6 +170,7 @@ public sealed class ForwardLogRecordCodecTests
         })).Records.Single();
         foreach (var item in new[] { first, second })
         {
+            Assert.AreEqual("evaluation-error", item.QueryFailure);
             Assert.AreEqual("acquisition-1", item.AcquisitionId);
             Assert.AreEqual("result-1", item.QueryResultId);
             Assert.AreEqual(true, item.RawPreserved);
@@ -189,6 +190,7 @@ public sealed class ForwardLogRecordCodecTests
         foreach (var invalid in new[] {
             record with { AcquisitionId = "" },
             record with { HopCount = -1 },
+            record with { QueryFailure = "unknown" },
             record with { DerivedFieldSources = new Dictionary<string, string?> { ["value"] = null } },
             record with { QueryResultId = "result", DerivedFieldSources = new Dictionary<string, string?> { ["missing"] = null } },
             record with { QueryResultId = "result", DerivedFieldSources = new Dictionary<string, string?> { ["value"] = "missing" } }

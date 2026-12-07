@@ -13,6 +13,8 @@ internal static class ForwardSchemaProvenanceValidator
 
     internal static string? GetError(ForwardLogRecord record)
     {
+        if (record.QueryFailure is not (null or "output-collision" or "evaluation-error" or "output-shape-error"))
+            return "Unknown query failure diagnostic.";
         if (record.AcquisitionId is not null && string.IsNullOrWhiteSpace(record.AcquisitionId) ||
             record.QueryResultId is not null && string.IsNullOrWhiteSpace(record.QueryResultId) ||
             record.HopCount is < 0)
