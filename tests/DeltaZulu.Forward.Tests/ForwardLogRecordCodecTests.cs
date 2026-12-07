@@ -154,6 +154,53 @@ public sealed class ForwardLogRecordCodecTests
     }
 
     [TestMethod]
+    public void IdentityLineageAndSeparateEnrichmentSurviveRecordAndBatch()
+    {
+        var record = MakeRecord(new Dictionary<string, object?> {
+            ["RawEvent"] = "<Event/>", ["ProcessId"] = 42, ["Alias"] = 42, ["Computed"] = 43
+        }) with {
+            AcquisitionId = "acquisition-1", QueryResultId = "result-1", RawPreserved = true,
+            DerivedFieldSources = new Dictionary<string, string?> { ["Alias"] = "ProcessId", ["Computed"] = null },
+            Enrichment = new Dictionary<string, object?> { ["ProcessId"] = 7L, ["timestamp"] = DateTimeOffset.UnixEpoch },
+            HopCount = 1
+        };
+        var first = ForwardLogRecordCodec.Decode(ForwardLogRecordCodec.Encode(record));
+        var second = ForwardLogBatchCodec.Decode(ForwardLogBatchCodec.Encode(new() {
+            BatchId = Guid.NewGuid(), Records = [first]
+        })).Records.Single();
+        foreach (var item in new[] { first, second })
+        {
+            Assert.AreEqual("acquisition-1", item.AcquisitionId);
+            Assert.AreEqual("result-1", item.QueryResultId);
+            Assert.AreEqual(true, item.RawPreserved);
+            Assert.AreEqual("<Event/>", item.Fields["RawEvent"]);
+            Assert.AreEqual(42, item.Fields["ProcessId"]);
+            Assert.AreEqual(7L, item.Enrichment!["ProcessId"]);
+            Assert.AreEqual(DateTime.UnixEpoch, item.Enrichment["timestamp"]);
+            Assert.AreEqual("ProcessId", item.DerivedFieldSources!["Alias"]);
+            Assert.IsNull(item.DerivedFieldSources["Computed"]);
+        }
+    }
+
+    [TestMethod]
+    public void IdentityAndLineageRejectInvalidEvidence()
+    {
+        var record = MakeRecord(new Dictionary<string, object?> { ["value"] = 42 });
+        foreach (var invalid in new[] {
+            record with { AcquisitionId = "" },
+            record with { HopCount = -1 },
+            record with { DerivedFieldSources = new Dictionary<string, string?> { ["value"] = null } },
+            record with { QueryResultId = "result", DerivedFieldSources = new Dictionary<string, string?> { ["missing"] = null } },
+            record with { QueryResultId = "result", DerivedFieldSources = new Dictionary<string, string?> { ["value"] = "missing" } }
+        })
+        {
+            Assert.ThrowsExactly<ArgumentException>(() => ForwardLogRecordCodec.Encode(invalid));
+            Assert.ThrowsExactly<MessagePackSerializationException>(() => ForwardLogRecordCodec.Decode(
+                MessagePackSerializer.Serialize(invalid, ForwardMessagePackOptions.Instance)));
+        }
+    }
+
+    [TestMethod]
     public void RecordEncode_RejectsUnspecifiedTimestamp()
     {
         var record = MakeRecord(new Dictionary<string, object?> { ["time"] = new DateTime(2026, 1, 15) });

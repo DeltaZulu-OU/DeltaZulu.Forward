@@ -13,7 +13,15 @@ internal static class ForwardSchemaProvenanceValidator
 
     internal static string? GetError(ForwardLogRecord record)
     {
-        if (record.DeclaredFieldTypes is null && record.SchemaConflicts is null)
+        if (record.AcquisitionId is not null && string.IsNullOrWhiteSpace(record.AcquisitionId) ||
+            record.QueryResultId is not null && string.IsNullOrWhiteSpace(record.QueryResultId) ||
+            record.HopCount is < 0)
+            return "Reported identity and hop metadata must be valid.";
+
+        if (record.DerivedFieldSources is { Count: > 0 } && record.QueryResultId is null)
+            return "Derived field lineage requires a query-result identity.";
+        if (record.DeclaredFieldTypes is null && record.SchemaConflicts is null &&
+            record.DerivedFieldSources is null)
             return null;
 
         var fields = new Dictionary<string, object?>(record.Fields,
@@ -24,6 +32,16 @@ internal static class ForwardSchemaProvenanceValidator
         var losses = record.ConversionLosses is null ? null :
             new Dictionary<string, ForwardConversionLoss>(record.ConversionLosses,
                 MessagePackSecurity.UntrustedData.GetEqualityComparer<string>());
+        if (record.DerivedFieldSources is not null)
+        {
+            foreach (var (name, source) in record.DerivedFieldSources)
+            {
+                if (string.IsNullOrEmpty(name) || !fields.ContainsKey(name) ||
+                    source is not null && (!fields.ContainsKey(source) || source == name))
+                    return "Derived field lineage must identify present output and direct source fields.";
+            }
+        }
+
         if (declarations is not null)
         {
             foreach (var (name, type) in declarations)

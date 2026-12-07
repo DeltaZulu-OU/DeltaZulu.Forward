@@ -47,6 +47,24 @@ public sealed record ForwardLogRecord
     /// </summary>
     public required IReadOnlyDictionary<string, object?> Fields { get; init; }
 
+    /// <summary>Original collector-assigned acquisition identifier. Null means unavailable;
+    /// neither RecordId nor DeliveryId establishes acquisition identity.</summary>
+    public string? AcquisitionId { get; init; }
+
+    /// <summary>Identity of a derived query representation, independent of acquisition.</summary>
+    public string? QueryResultId { get; init; }
+
+    /// <summary>Derived output names and their direct source references, if any.
+    /// A null value identifies a computed field, not a source alias.</summary>
+    public IReadOnlyDictionary<string, string?>? DerivedFieldSources { get; init; }
+
+    /// <summary>Enrichment is separate from acquired and query fields, including collisions.</summary>
+    public IReadOnlyDictionary<string, object?>? Enrichment { get; init; }
+
+    /// <summary>Producer's statement that its available original representation is retained.
+    /// Null means unreported; this does not assert acquisition of underlying storage bytes.</summary>
+    public bool? RawPreserved { get; init; }
+
     // ---- FWD-CONTRACT-v2 provenance -------------------------------------------------
     //
     // Every field below records something knowable only at the moment of writing. None
