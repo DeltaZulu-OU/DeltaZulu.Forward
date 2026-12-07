@@ -1,0 +1,92 @@
+name: Qualify schema provenance
+
+on:
+  pull_request:
+    paths:
+      - '.github/*.yml'
+      - '.github/workflows/*.yml'
+      - 'Directory.Build.props'
+      - 'Directory.Packages.props'
+      - 'NuGet.config'
+      - 'global.json'
+      - 'examples/**'
+      - '*.slnx'              # Triggers on any solution file changes without hardcoding the name
+      - 'src/**'
+      - 'tests/**'
+  push:
+    branches: [ feat/schema-provenance ]
+    paths:
+      - '.github/*.yml'
+      - '.github/workflows/*.yml'
+      - 'Directory.Build.props'
+      - 'Directory.Packages.props'
+      - 'NuGet.config'
+      - 'global.json'
+      - 'examples/**'
+      - '*.slnx'
+      - 'src/**'
+      - 'tests/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+
+jobs:
+  unit-tests:
+    name: ${{ matrix.os }} unit tests
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ ubuntu-latest, windows-latest, macos-latest ]
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          # Use 'recursive' to fetch nested submodules, or 'true' for just the top-level ones
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+
+      - name: Verify SDK
+        shell: bash
+        run: test "$(dotnet --version)" = 10.0.404
+
+      - name: Restore packages
+        run: dotnet restore --locked-mode
+
+      - name: Verify lock files
+        run: git diff --exit-code -- '**/packages.lock.json'
+
+      - name: Build
+        run: dotnet build --configuration Release --no-restore
+
+      - name: Test
+        run: dotnet test --configuration Release --no-build --logger "trx;LogFileName=test-results.trx" --results-directory TestResults
+
+      - name: Qualify local time conversion in DST-observing zone
+        if: runner.os != 'Windows'
+        env:
+          TZ: America/New_York
+        run: dotnet test --configuration Release --no-build --filter FullyQualifiedName~ForwardLogBatchCodecTests
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-results-${{ matrix.os }}
+          path: TestResults/**/*.trx
+          if-no-files-found: ignore
